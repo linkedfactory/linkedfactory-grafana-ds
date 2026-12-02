@@ -2,7 +2,7 @@ services:
   grafana:
     build:
       args:
-        grafana_version: ${GRAFANA_VERSION:-12.3.0-18451604049}
+        grafana_version: ${GRAFANA_VERSION:-13.3.2}
     extends:
       file: .config/docker-compose-base.yaml
       service: grafana
