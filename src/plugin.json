@@ -36,8 +36,8 @@
   },
   "routes": [
     {
-      "path": "linkedfactory",
-      "url": "http://localhost:8080/linkedfactory/"
+      "path": "kvin",
+      "url": "http://localhost:8080/kvin/"
     }
   ]
 }

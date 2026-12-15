@@ -3,7 +3,7 @@ import defaults from 'lodash/defaults';
 import { css, cx } from '@emotion/css';
 import { GrafanaTheme2, QueryEditorProps, SelectableValue } from '@grafana/data';
 import { BackendSrvRequest, getBackendSrv } from '@grafana/runtime';
-import { Button, Combobox, ComboboxOption, Label, MultiCombobox, RadioButtonGroup, SegmentInput, SegmentSection, useStyles2 } from '@grafana/ui';
+import { Alert, Button, Combobox, ComboboxOption, Label, MultiCombobox, RadioButtonGroup, SegmentInput, SegmentSection, useStyles2 } from '@grafana/ui';
 import React, { useEffect, useRef, useState } from 'react';
 import { DataSource } from '../datasource';
 import { DEFAULT_MODEL, defaultQuery, LFDataSourceOptions, LFQuery } from '../types';
@@ -43,7 +43,7 @@ export const QueryEditor = (props: Props): React.JSX.Element => {
     // get all items
     async function loadItems(): Promise<Array<ComboboxOption<string>>> {
       const settings = datasource.settings;
-      const url = datasource.url!.replace(/\/?$/, '/**');
+      const url = datasource.kvinUrl + '/**';
       const options: BackendSrvRequest = {
         url: url,
         method: 'GET'
@@ -218,7 +218,7 @@ export const QueryEditor = (props: Props): React.JSX.Element => {
       return () => { };
     }, []);
 
-    const sparqlEndpoint = `${datasource.url}`.replace(/linkedfactory\//, "sparql") + "?model=http://linkedfactory.github.io/data/";
+    const sparqlEndpoint = datasource.sparqlQueryUrl(query.model || DEFAULT_MODEL);
 
     return (
       <>
@@ -234,7 +234,7 @@ export const QueryEditor = (props: Props): React.JSX.Element => {
 
   const options = [
     { label: 'KVIN', value: 'kvin' },
-    { label: 'SPARQL', value: 'sparql' }
+    ...(datasource.sparqlEnabled || query.type === 'sparql' ? [{ label: 'SPARQL', value: 'sparql' }] : [])
   ];
 
   return (
@@ -253,7 +253,12 @@ export const QueryEditor = (props: Props): React.JSX.Element => {
         </div>
       </SegmentSection>
       {query.type === "kvin" && <Kvin />}
-      {query.type === "sparql" && <Query />}
+      {query.type === "sparql" && datasource.sparqlEnabled && <Query />}
+      {query.type === "sparql" && !datasource.sparqlEnabled && (
+        <Alert title="SPARQL is disabled" severity="warning">
+          SPARQL is disabled in the configuration of this data source. Switch to KVIN or enable SPARQL.
+        </Alert>
+      )}
     </div>
   );
 }
