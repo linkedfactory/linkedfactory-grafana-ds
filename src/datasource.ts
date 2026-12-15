@@ -11,10 +11,10 @@ import {
   FieldDTO,
   FieldType
 } from '@grafana/data';
-import { EMPTY, concat, merge, from, Observable, firstValueFrom, fromEvent } from 'rxjs';
+import { EMPTY, concat, merge, from, Observable, firstValueFrom, fromEvent, throwError } from 'rxjs';
 import { map, reduce, mergeMap, toArray, concatMap, zipWith, takeUntil } from 'rxjs/operators';
 
-import { LFQuery, LFDataSourceOptions, PropertySpec, DEFAULT_MODEL } from './types';
+import { LFQuery, LFDataSourceOptions, PropertySpec, DEFAULT_MODEL, resolveEndpoints } from './types';
 
 import { SparqlEndpointFetcher } from "fetch-sparql-endpoint";
 
@@ -40,14 +40,22 @@ interface QueryOptions {
 }
 
 export class DataSource extends DataSourceApi<LFQuery, LFDataSourceOptions> {
-  url?: string;
+  /** URL of the KVIN endpoint */
+  kvinUrl: string;
+  /** URL of the SPARQL endpoint */
+  sparqlUrl: string;
+  /** false if the data source is configured without SPARQL support */
+  sparqlEnabled: boolean;
   settings?: any;
   templateSrv: TemplateSrv;
   limitPerRequest: number;
 
   constructor(instanceSettings: DataSourceInstanceSettings<LFDataSourceOptions>) {
     super(instanceSettings);
-    this.url = instanceSettings.jsonData.url;
+    const endpoints = resolveEndpoints(instanceSettings.jsonData);
+    this.kvinUrl = endpoints.kvin;
+    this.sparqlUrl = endpoints.sparql;
+    this.sparqlEnabled = !instanceSettings.jsonData.sparqlDisabled;
     this.settings = instanceSettings;
     this.templateSrv = getTemplateSrv();
     this.limitPerRequest = 10000;
@@ -106,8 +114,7 @@ export class DataSource extends DataSourceApi<LFQuery, LFDataSourceOptions> {
       timeout: 5000                             // Timeout for setting up server connection (Once a connection has been made, and the response is being parsed, the timeout does not apply anymore).
     });
 
-    const endpoint = this.url!.replace(/linkedfactory\/?/, "") + "sparql";
-    const results = from(fetcher.fetchBindings(`${endpoint}?model=${model}`, sparql))
+    const results = from(fetcher.fetchBindings(this.sparqlQueryUrl(model), sparql))
       .pipe(concatMap(stream => {
         const end = fromEvent(stream, 'end');
         return (fromEvent(stream, 'variables') as Observable<any>)
@@ -172,7 +179,7 @@ export class DataSource extends DataSourceApi<LFQuery, LFDataSourceOptions> {
     }
 
     const requestOptions: BackendSrvRequest = {
-      url: this.url!.replace(/\/$/, '') + '/values',
+      url: this.kvinUrl + '/values',
       params: params,
       method: 'GET',
       headers: { 'Content-Type': 'application/json' }
@@ -251,6 +258,12 @@ export class DataSource extends DataSourceApi<LFQuery, LFDataSourceOptions> {
     return results;
   };
 
+  // URL of the SPARQL endpoint for the given model
+  sparqlQueryUrl(model: string) {
+    const separator = this.sparqlUrl.includes('?') ? '&' : '?';
+    return `${this.sparqlUrl}${separator}model=${encodeURIComponent(model)}`;
+  }
+
   // helper to construct a short display name for item + property
   compoundName(item: string, property: string) {
     return item + '@' + this.localPart(property);
@@ -277,7 +290,7 @@ export class DataSource extends DataSourceApi<LFQuery, LFDataSourceOptions> {
     };
 
     const requestOptions: BackendSrvRequest = {
-      url: this.url + '/properties',
+      url: this.kvinUrl + '/properties',
       params: params,
       method: 'GET',
       headers: { 'Content-Type': 'application/json' }
@@ -303,8 +316,11 @@ export class DataSource extends DataSourceApi<LFQuery, LFDataSourceOptions> {
 
     let that = this;
     const all = targets.map(t => {
-      if (t.sparql) {
+      if (t.sparql && that.sparqlEnabled) {
         return that.executeSparql(t.model || DEFAULT_MODEL, t.sparql, t.refId, options);
+      }
+      if (t.type === 'sparql' && !that.sparqlEnabled) {
+        return throwError(() => new Error('SPARQL is disabled for this data source'));
       }
 
       // skip queries without item
@@ -417,22 +433,59 @@ export class DataSource extends DataSourceApi<LFQuery, LFDataSourceOptions> {
   }
 
   override async testDatasource() {
-    const requestOptions: BackendSrvRequest = {
-      url: this.url!.replace(/\/$/, '') + '/values',
-      method: 'GET'
+    const errors: string[] = [];
+    if (!this.kvinUrl) {
+      errors.push('No KVIN endpoint configured');
+    } else {
+      const error = await this.checkEndpoint({ url: this.kvinUrl + '/values', method: 'GET' });
+      if (error) {
+        errors.push(`KVIN endpoint ${this.kvinUrl}: ${error}`);
+      }
     }
+
+    if (!this.sparqlEnabled) {
+      // SPARQL is not used, e.g. for systems that only provide a KVIN-compatible API
+    } else if (!this.sparqlUrl) {
+      errors.push('No SPARQL endpoint configured');
+    } else {
+      // send a trivial query that every SPARQL endpoint must be able to answer
+      const error = await this.checkEndpoint({
+        url: this.sparqlQueryUrl(DEFAULT_MODEL),
+        method: 'POST',
+        data: 'query=' + encodeURIComponent('ASK {}'),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/sparql-results+json',
+        },
+      });
+      if (error) {
+        errors.push(`SPARQL endpoint ${this.sparqlUrl}: ${error}`);
+      }
+    }
+
+    if (errors.length) {
+      return { status: 'error', message: errors.join('; ') };
+    }
+    return {
+      status: 'success',
+      message: this.sparqlEnabled ? 'LinkedFactory KVIN and SPARQL endpoints online' : 'LinkedFactory KVIN endpoint online'
+    };
+  }
+
+  // executes a request against an endpoint and returns an error message if it fails
+  private async checkEndpoint(requestOptions: BackendSrvRequest): Promise<string | undefined> {
     // add header for Basic auth
     if (this.settings.jsonData.user) {
       requestOptions.headers = {
         ...(requestOptions.headers || {}),
-        Authorization: 'Basic ' + btoa(this.settings.jsonData.user + ":" + this.settings.jsonData.password)};
+        Authorization: 'Basic ' + btoa(this.settings.jsonData.user + ":" + this.settings.jsonData.password)
+      };
     }
-
-    return firstValueFrom(getBackendSrv().fetch(requestOptions)).then((r: FetchResponse<any>) => {
-      if (r.status === 200) {
-        return { status: "success", message: "LinkedFactory enpoint online" }
-      }
-      throw { status: "error", message: r.statusText ? r.statusText : "Connection failed" };
-    });
+    try {
+      const r: FetchResponse<any> = await firstValueFrom(getBackendSrv().fetch({ ...requestOptions, showErrorAlert: false }));
+      return r.status === 200 ? undefined : (r.statusText || `HTTP ${r.status}`);
+    } catch (e: any) {
+      return e?.statusText || (e?.status ? `HTTP ${e.status}` : undefined) || e?.message || 'Connection failed';
+    }
   }
 }
