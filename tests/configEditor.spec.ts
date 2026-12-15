@@ -47,7 +47,7 @@ test('"Save & test" should use the separately configured KVIN endpoint', async (
   await page.route('http://linkedfactory.pod.com/sparql?**', async (route) =>
     await route.fulfill({ status: 200, contentType: 'application/sparql-results+json', body: '{"head":{},"boolean":true}' }));
   await configPage.ctx.page.getByPlaceholder('URL of LinkedFactory').fill('http://linkedfactory.pod.com');
-  await configPage.ctx.page.locator('label[for="config-editor-separate-endpoints"]').click();
+  await configPage.ctx.page.getByText('Separate endpoints', { exact: true }).click();
   await configPage.ctx.page.locator('#config-editor-kvin-url').fill('http://kvin.pod.com/api');
   await expect(configPage.saveAndTest({ path: 'http://kvin.pod.com/api' })).toBeOK();
 });
@@ -81,7 +81,7 @@ test('"Save & test" should only check KVIN when SPARQL is disabled', async ({
   await page.route('http://linkedfactory.pod.com/sparql?**', async (route) =>
     await route.fulfill({ status: 500, body: 'error' }));
   await configPage.ctx.page.getByPlaceholder('URL of LinkedFactory').fill('http://linkedfactory.pod.com');
-  await configPage.ctx.page.locator('label[for="config-editor-sparql-enabled"]').click();
+  await configPage.ctx.page.getByText('SPARQL', { exact: true }).click();
   await expect(configPage.saveAndTest({ path: 'http://linkedfactory.pod.com' })).toBeOK();
   await expect(configPage).toHaveAlert('success');
 });
